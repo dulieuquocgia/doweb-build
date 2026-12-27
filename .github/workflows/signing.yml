@@ -1,0 +1,88 @@
+# Signs an empty app that has DoWeb's identifiers. Finds signing problems in a
+# minute instead of after a full build. Uploads nothing.
+name: Signing check
+
+on: workflow_dispatch
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      TEAM: FXFCY6H762
+      GROUP: group.com.doweb.app
+    steps:
+      - name: Write the App Store Connect key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/private_keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$HOME/private_keys/AuthKey_$ASC_KEY_ID.p8"
+          openssl pkey -in "$HOME/private_keys/AuthKey_$ASC_KEY_ID.p8" -noout && echo "key file is readable"
+          echo "key id: ${#ASC_KEY_ID} characters, issuer: ${#ASC_ISSUER_ID} characters"
+
+      - name: Ask Apple with the key
+        run: |
+          python3 -m venv venv && venv/bin/pip -q install cryptography
+          venv/bin/python - <<'PY'
+          import base64, json, os, time, urllib.request, urllib.error
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec, utils
+          kid = os.environ["ASC_KEY_ID"]
+          key = serialization.load_pem_private_key(open(os.path.expanduser(f"~/private_keys/AuthKey_{kid}.p8"), "rb").read(), None)
+          b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=")
+          now = int(time.time())
+          body = b64(json.dumps({"alg": "ES256", "kid": kid, "typ": "JWT"}).encode()) + b"." + b64(json.dumps({"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"}).encode())
+          r, s = utils.decode_dss_signature(key.sign(body, ec.ECDSA(hashes.SHA256())))
+          token = (body + b"." + b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))).decode()
+          request = urllib.request.Request("https://api.appstoreconnect.apple.com/v1/bundleIds?filter[identifier]=com.doweb.app", headers={"Authorization": "Bearer " + token})
+          try:
+              data = json.load(urllib.request.urlopen(request))["data"]
+              print("Apple accepts the key. Registered:", [d["attributes"]["identifier"] for d in data])
+          except urllib.error.HTTPError as e:
+              print("Apple refuses the key:", e.code, [x.get("title") for x in json.load(e)["errors"]])
+              raise SystemExit(1)
+          PY
+
+      - name: Export an empty app
+        run: |
+          APP=t.xcarchive/Products/Applications/DoWeb.app
+          EXT=$APP/PlugIns/safari.appex
+          mkdir -p "$EXT"
+          echo 'int main(void){return 0;}' > m.c
+          for b in "$APP/DoWeb" "$EXT/safari"; do xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.4 m.c -o "$b"; done
+          plist() { local f=$1; shift; echo '{}' | plutil -convert xml1 -o "$f" -; for a in "$@"; do /usr/libexec/PlistBuddy -c "Add $a" "$f"; done; }
+          common=(":CFBundleShortVersionString string 0.1.0" ":CFBundleVersion string 1" ":CFBundleInfoDictionaryVersion string 6.0" ":MinimumOSVersion string 16.4" ":CFBundleSupportedPlatforms array" ":CFBundleSupportedPlatforms:0 string iPhoneOS" ":DTPlatformName string iphoneos")
+          plist "$APP/Info.plist" ":CFBundleIdentifier string com.doweb.app" ":CFBundleExecutable string DoWeb" ":CFBundleName string DoWeb" ":CFBundlePackageType string APPL" "${common[@]}"
+          plist "$EXT/Info.plist" ":CFBundleIdentifier string com.doweb.app.safari" ":CFBundleExecutable string safari" ":CFBundleName string safari" ":CFBundlePackageType string XPC!" "${common[@]}" ":NSExtension dict" ":NSExtension:NSExtensionPointIdentifier string com.apple.Safari.web-extension"
+          plist e.plist ":com.apple.security.application-groups array" ":com.apple.security.application-groups:0 string $GROUP"
+          codesign -f -s - --entitlements e.plist "$EXT"
+          codesign -f -s - --entitlements e.plist "$APP"
+          plist t.xcarchive/Info.plist ":ArchiveVersion integer 2" ":SchemeName string DoWeb" ":Name string DoWeb" ":ApplicationProperties dict" ":ApplicationProperties:ApplicationPath string Applications/DoWeb.app" ":ApplicationProperties:CFBundleIdentifier string com.doweb.app" ":ApplicationProperties:CFBundleShortVersionString string 0.1.0" ":ApplicationProperties:CFBundleVersion string 1" ":ApplicationProperties:Architectures array" ":ApplicationProperties:Architectures:0 string arm64"
+          plist x.plist ":method string app-store-connect" ":destination string export" ":signingStyle string automatic" ":teamID string $TEAM"
+          ok=0
+          TMPDIR=$PWD/tmp/ && export TMPDIR && mkdir -p tmp
+          xcodebuild -exportArchive -archivePath t.xcarchive -exportPath out -exportOptionsPlist x.plist -allowProvisioningUpdates \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" -authenticationKeyPath "$HOME/private_keys/AuthKey_$ASC_KEY_ID.p8" >x.log 2>&1 || ok=1
+          grep -E "error:|SUCCEEDED|FAILED" x.log | sort -u
+          # Logs here are public: only Apple's messages, never tokens.
+          find tmp -name '*.log' -exec grep -hoE '(resultString|userString|"(title|detail|code|status)"|Error Domain=[A-Za-z.]+ Code=-?[0-9]+|NSLocalized[A-Za-z]+=)[^{}]{0,220}' {} + 2>/dev/null \
+            | sed -E 's/eyJ[A-Za-z0-9._-]+/<token>/g' | sort | uniq -c | sort -rn | head -40
+          if [ "$ok" = 0 ]; then
+            unzip -q out/*.ipa -d check
+            codesign -d --entitlements - --xml check/Payload/DoWeb.app/PlugIns/safari.appex 2>/dev/null | grep -q "$GROUP" && echo "signed with $GROUP"
+          fi
+          exit $ok
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$HOME/private_keys"
