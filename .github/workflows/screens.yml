@@ -1,0 +1,84 @@
+# App Store screenshots from the iOS simulator. The pictures are public anyway;
+# the app itself is only cached encrypted.
+name: Screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Exact DoWeb commit to photograph
+        required: true
+      machine:
+        description: Intel machines have their own queue when the others are full
+        type: choice
+        options: [macos-26, macos-26-intel]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  screens:
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 120
+    steps:
+      - name: Get the private source
+        id: source
+        env:
+          COMMIT: ${{ inputs.commit }}
+          SOURCE_AUTH: ${{ secrets.SOURCE_AUTH }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git init -q src
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://git.webcode.dev/.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf %s "$SOURCE_AUTH" | base64)" \
+            git -C src fetch -q --depth 1 https://git.webcode.dev/admin/doweb.git "$COMMIT"
+          git -C src checkout -q --detach FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$COMMIT"
+          echo "key=$(uname -m)-$(git -C src rev-parse HEAD:app)-$(git -C src rev-parse HEAD:crates)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app.enc
+          key: ${{ steps.source.outputs.key }}
+
+      - name: Build for the simulator
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          SEAL: ${{ secrets.SOURCE_AUTH }}
+        run: |
+          app=$(src/scripts/build-ios-simulator.sh | tail -1)
+          tar -C "$(dirname "$app")" -cz DoWeb.app | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:SEAL -out app.enc
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app.enc
+          key: ${{ steps.source.outputs.key }}
+
+      - name: Unpack the app
+        env:
+          SEAL: ${{ secrets.SOURCE_AUTH }}
+        run: openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:SEAL -in app.enc | tar -xz
+
+      - name: Take the pictures
+        run: |
+          curl -fsSL -o maestro.zip https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.13.0/maestro.zip
+          echo "ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff  maestro.zip" | shasum -a 256 -c -
+          unzip -q maestro.zip
+          export PATH="$PWD/maestro/bin:$PATH" JAVA_HOME="${JAVA_HOME_17_arm64:-${JAVA_HOME_17_X64:-$JAVA_HOME}}"
+          src/scripts/ios-screens.sh DoWeb.app screens
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: screens
+          retention-days: 3
