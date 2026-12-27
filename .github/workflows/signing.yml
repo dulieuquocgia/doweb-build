@@ -2,7 +2,13 @@
 # minute instead of after a full build. Uploads nothing.
 name: Signing check
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: Intel machines have their own queue when the others are full
+        type: choice
+        options: [macos-26, macos-26-intel]
 
 permissions: {}
 
@@ -12,7 +18,7 @@ defaults:
 
 jobs:
   check:
-    runs-on: macos-26
+    runs-on: ${{ inputs.machine }}
     timeout-minutes: 10
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
