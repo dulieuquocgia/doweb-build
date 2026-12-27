@@ -10,6 +10,10 @@ on:
         description: Upload to TestFlight
         type: boolean
         default: false
+      machine:
+        description: Intel machines have their own queue when the others are full
+        type: choice
+        options: [macos-26, macos-26-intel]
 
 permissions: {}
 
@@ -23,7 +27,7 @@ defaults:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.machine }}
     timeout-minutes: 90
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
