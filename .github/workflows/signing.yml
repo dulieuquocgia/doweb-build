@@ -81,11 +81,12 @@ jobs:
           grep -E "error:|SUCCEEDED|FAILED" x.log | sort -u
           # Logs here are public: only Apple's messages, never tokens.
           logs=$(grep -oE '/var/folders/[^"]+\.xcdistributionlogs' x.log | head -1)
-          [ -z "$logs" ] || { ls "$logs"; cat "$logs"/*.log | grep -iE 'error|fail|denied|forbid|unauthor|resultString|userString|statusCode|status code|HTTP|URL:|cloud|capabilit|agreement' \
-            | grep -viE 'authorization|cookie|bearer' | sed -E 's/eyJ[A-Za-z0-9._-]+/<token>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s/^[0-9: .+-]+//' | cut -c1-600 | awk '!seen[$0]++' | head -70; }
+          [ "$ok" = 0 ] || [ -z "$logs" ] || { ls "$logs"; cat "$logs"/*.log | grep -iE 'error|fail|denied|forbid|unauthor|resultString|userString|statusCode|status code|HTTP|URL:|cloud|capabilit|agreement' \
+            | grep -viE 'authorization|cookie|bearer' | sed -E 's/eyJ[A-Za-z0-9._-]+/<token>/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s/^[0-9: .+-]+//' | cut -c1-600 | awk '!seen[$0]++ && ++n <= 70'; }
           if [ "$ok" = 0 ]; then
             unzip -q out/*.ipa -d check
-            codesign -d --entitlements - --xml check/Payload/DoWeb.app/PlugIns/safari.appex 2>/dev/null | grep -q "$GROUP" && echo "signed with $GROUP"
+            codesign -d --entitlements - --xml check/Payload/DoWeb.app/PlugIns/safari.appex 2>/dev/null | grep -q "$GROUP" || { echo "missing $GROUP"; exit 1; }
+            echo "signed with $GROUP"
           fi
           exit $ok
 
