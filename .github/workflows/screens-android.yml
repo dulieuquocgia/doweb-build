@@ -17,7 +17,7 @@ defaults:
 jobs:
   screens:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Get the private source
         env:
@@ -58,7 +58,7 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd" && mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n shots -k "system-images;android-35;google_apis;x86_64" -d pixel >/dev/null
           nohup "$ANDROID_HOME/emulator/emulator" -avd shots -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+            -gpu swiftshader_indirect -memory 4096 -cores 4 >emulator.log 2>&1 &
           emulator=$!
           for _ in $(seq 200); do
             [ "$(adb shell getprop sys.boot_completed 2>/dev/null)" = 1 ] && exit 0
@@ -85,7 +85,7 @@ jobs:
             !screens/**/debug/**
           retention-days: 3
 
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: debug
